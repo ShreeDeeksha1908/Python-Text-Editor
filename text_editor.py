@@ -110,6 +110,12 @@ class TextEditorApp:
         self.last_x = None
         self.last_y = None
 
+        # Formatting storage
+        self.format_styles = {}
+        self.format_tags = {}
+        self.format_fonts = {}
+        self.format_number = 0
+
         self.create_widgets()
         self.create_menu()
         self.apply_theme()
@@ -255,6 +261,11 @@ class TextEditorApp:
             command=self.underline_text
         )
 
+        format_menu.add_command(
+            label="Text Colour",
+            command=self.change_text_color
+        )
+
         tools_menu = tk.Menu(menu_bar, tearoff=0)
         menu_bar.add_cascade(label="Tools", menu=tools_menu)
 
@@ -307,6 +318,20 @@ class TextEditorApp:
     def get_content(self):
         return self.text_area.get("1.0", "end-1c")
 
+    def clear_formatting(self):
+        for tag in self.text_area.tag_names():
+            if tag.startswith("format_"):
+                self.text_area.tag_remove(
+                    tag,
+                    "1.0",
+                    "end"
+                )
+
+        self.format_styles.clear()
+        self.format_tags.clear()
+        self.format_fonts.clear()
+        self.format_number = 0
+
     def confirm_unsaved(self):
         if not self.get_content():
             return True
@@ -329,8 +354,9 @@ class TextEditorApp:
             return
 
         self.text_area.delete("1.0", "end")
-        self.file_manager.create_document()
+        self.clear_formatting()
 
+        self.file_manager.create_document()
         self.password_hash = None
 
         self.root.title("Simple Text Editor - Untitled")
@@ -400,6 +426,7 @@ class TextEditorApp:
             content = self.file_manager.open_file(path)
 
             self.text_area.delete("1.0", "end")
+            self.clear_formatting()
             self.text_area.insert("1.0", content)
 
             self.root.title(
@@ -509,9 +536,125 @@ class TextEditorApp:
 
     # ---------------- FONT OPERATIONS ----------------
 
+    def get_selected_text_range(self):
+        try:
+            start = self.text_area.index("sel.first")
+            end = self.text_area.index("sel.last")
+            return start, end
+
+        except tk.TclError:
+            start = "1.0"
+            end = self.text_area.index("end-1c")
+
+            if self.text_area.compare(start, ">=", end):
+                messagebox.showinfo(
+                    "Formatting",
+                    "Please enter some text first."
+                )
+                return None
+
+            return start, end
+
+    def get_character_style(self, index):
+
+        style = {
+            "family": self.current_font,
+            "size": self.current_size,
+            "bold": False,
+            "italic": False,
+            "underline": False,
+            "color": None
+        }
+
+        for tag in self.text_area.tag_names(index):
+
+            if tag in self.format_styles:
+                style.update(self.format_styles[tag])
+
+        return style
+
+    def apply_format_to_selection(self, option, value=None):
+
+        selection = self.get_selected_text_range()
+
+        if not selection:
+            return
+
+        start, end = selection
+        index = start
+
+        while self.text_area.compare(index, "<", end):
+
+            next_index = self.text_area.index(index + " + 1c")
+
+            style = self.get_character_style(index)
+
+            if option in ("bold", "italic", "underline"):
+                style[option] = not style[option]
+
+            else:
+                style[option] = value
+
+            key = tuple(sorted(style.items()))
+
+            tag = self.format_tags.get(key)
+
+            if tag is None:
+
+                self.format_number += 1
+                tag = "format_" + str(self.format_number)
+
+                self.format_tags[key] = tag
+                self.format_styles[tag] = style.copy()
+
+                text_font = font.Font(
+                    root=self.root,
+                    family=style["family"],
+                    size=style["size"],
+                    weight="bold" if style["bold"] else "normal",
+                    slant="italic" if style["italic"] else "roman",
+                    underline=style["underline"]
+                )
+
+                self.format_fonts[tag] = text_font
+
+                self.text_area.tag_configure(
+                    tag,
+                    font=text_font
+                )
+
+                if style["color"]:
+                    self.text_area.tag_configure(
+                        tag,
+                        foreground=style["color"]
+                    )
+
+            for old_tag in self.text_area.tag_names(index):
+
+                if old_tag.startswith("format_"):
+                    self.text_area.tag_remove(
+                        old_tag,
+                        index,
+                        next_index
+                    )
+
+            self.text_area.tag_add(
+                tag,
+                index,
+                next_index
+            )
+
+            index = next_index
+
+        self.status.set(
+            option.capitalize() + " applied successfully."
+        )
+
     def choose_font(self):
+
         window = tk.Toplevel(self.root)
         window.title("Choose Font")
+        window.geometry("350x350")
         window.transient(self.root)
         window.grab_set()
 
@@ -539,13 +682,24 @@ class TextEditorApp:
             box.see(index)
 
         def apply():
+
             selection = box.curselection()
 
-            if selection:
-                self.current_font = box.get(selection[0])
-                self.update_font()
+            if not selection:
+                messagebox.showinfo(
+                    "Select Font",
+                    "Please select a font."
+                )
+                return
+
+            self.current_font = box.get(selection[0])
 
             window.destroy()
+
+            self.apply_format_to_selection(
+                "family",
+                self.current_font
+            )
 
         tk.Button(
             window,
@@ -554,6 +708,7 @@ class TextEditorApp:
         ).pack(pady=10)
 
     def choose_size(self):
+
         size = simpledialog.askinteger(
             "Font Size",
             "Enter font size (6-72):",
@@ -564,29 +719,14 @@ class TextEditorApp:
 
         if size:
             self.current_size = size
-            self.update_font()
+
+            self.apply_format_to_selection(
+                "size",
+                size
+            )
 
     def update_font(self):
-        styles = []
-
-        if self.is_bold:
-            styles.append("bold")
-
-        if self.is_italic:
-            styles.append("italic")
-
-        self.text_area.config(
-            font=(
-                self.current_font,
-                self.current_size,
-                *styles
-            )
-        )
-
-        self.text_area.tag_configure(
-            "underline",
-            underline=self.is_underline
-        )
+        pass
 
     def set_font(self):
         self.choose_font()
@@ -595,60 +735,43 @@ class TextEditorApp:
         self.choose_size()
 
     def bold_text(self):
-        self.toggle_bold()
+        self.apply_format_to_selection("bold")
 
     def italic_text(self):
-        self.toggle_italic()
+        self.apply_format_to_selection("italic")
 
     def underline_text(self):
-        self.toggle_underline()
-
-    def apply_tag_to_selection(self, tag, enabled):
-        try:
-            start = self.text_area.index("sel.first")
-            end = self.text_area.index("sel.last")
-
-        except tk.TclError:
-            messagebox.showinfo(
-                "Select text",
-                "Please select some text first."
-            )
-            return
-
-        if enabled:
-            self.text_area.tag_add(tag, start, end)
-        else:
-            self.text_area.tag_remove(tag, start, end)
+        self.apply_format_to_selection("underline")
 
     def toggle_bold(self):
-        self.is_bold = not self.is_bold
-        self.update_font()
-
-        self.status.set(
-            "Bold applies to the editor font; "
-            "select text formatting is not toggled."
-        )
+        self.bold_text()
 
     def toggle_italic(self):
-        self.is_italic = not self.is_italic
-        self.update_font()
-
-        self.status.set(
-            "Italic applies to the editor font; "
-            "select text formatting is not toggled."
-        )
+        self.italic_text()
 
     def toggle_underline(self):
-        self.is_underline = not self.is_underline
+        self.underline_text()
 
-        self.apply_tag_to_selection(
-            "underline",
-            self.is_underline
+    def apply_tag_to_selection(self, tag, enabled):
+        if enabled:
+            self.apply_format_to_selection(tag)
+
+    def change_text_color(self):
+
+        selected_color = colorchooser.askcolor(
+            title="Choose Text Colour"
         )
+
+        if selected_color[1]:
+            self.apply_format_to_selection(
+                "color",
+                selected_color[1]
+            )
 
     # ---------------- FIND AND REPLACE ----------------
 
     def find_text(self, word=None):
+
         if word is None:
             word = simpledialog.askstring(
                 "Find",
@@ -668,6 +791,7 @@ class TextEditorApp:
         count = 0
 
         while True:
+
             position = self.text_area.search(
                 word,
                 start,
@@ -700,6 +824,7 @@ class TextEditorApp:
         return count
 
     def replace_one(self, old=None, new=None):
+
         if old is None:
             old = simpledialog.askstring(
                 "Replace",
@@ -735,10 +860,10 @@ class TextEditorApp:
         self.text_area.insert(position, new)
 
         self.status.set("Replaced one occurrence.")
-
         return 1
 
     def replace_all(self, old=None, new=None):
+
         if old is None:
             old = simpledialog.askstring(
                 "Replace",
@@ -761,20 +886,112 @@ class TextEditorApp:
         count = content.count(old)
 
         self.text_area.delete("1.0", "end")
-
         self.text_area.insert(
             "1.0",
             content.replace(old, new)
         )
 
-        self.status.set(
-            f"Replaced {count} occurrence(s)."
-        )
-
+        self.status.set(f"Replaced {count} occurrence(s).")
         return count
 
     def replace_text(self):
-        self.replace_all()
+
+        window = tk.Frame(
+            self.root,
+            padx=10,
+            pady=8,
+            relief="ridge",
+            borderwidth=2
+        )
+
+        window.pack(
+            side="top",
+            fill="x",
+            before=self.text_area
+        )
+
+        tk.Label(
+            window,
+            text="Find Word:"
+        ).grid(row=0, column=0, padx=5, pady=5)
+
+        find_entry = tk.Entry(
+            window,
+            width=20
+        )
+
+        find_entry.grid(
+            row=0,
+            column=1,
+            padx=5,
+            pady=5
+        )
+
+        tk.Label(
+            window,
+            text="Replace With:"
+        ).grid(row=1, column=0, padx=5, pady=5)
+
+        replace_entry = tk.Entry(
+            window,
+            width=20
+        )
+
+        replace_entry.grid(
+            row=1,
+            column=1,
+            padx=5,
+            pady=5
+        )
+
+        def replace_one_word():
+
+            self.replace_one(
+                find_entry.get(),
+                replace_entry.get()
+            )
+
+        def replace_all_words():
+
+            self.replace_all(
+                find_entry.get(),
+                replace_entry.get()
+            )
+
+        tk.Button(
+            window,
+            text="Replace",
+            command=replace_one_word
+        ).grid(
+            row=2,
+            column=0,
+            padx=5,
+            pady=5
+        )
+
+        tk.Button(
+            window,
+            text="Replace All",
+            command=replace_all_words
+        ).grid(
+            row=2,
+            column=1,
+            padx=5,
+            pady=5
+        )
+
+        tk.Button(
+            window,
+            text="Close",
+            command=window.destroy
+        ).grid(
+            row=2,
+            column=2,
+            padx=5,
+            pady=5
+        )
+
+        find_entry.focus_set()
 
     # ---------------- THEME OPERATIONS ----------------
 
@@ -794,6 +1011,7 @@ class TextEditorApp:
         self.apply_theme()
 
     def apply_theme(self):
+
         if self.is_dark_mode:
             bg = "#202124"
             fg = "#f1f3f4"
@@ -815,15 +1033,14 @@ class TextEditorApp:
     # ---------------- TEXT TO SPEECH ----------------
 
     def read_aloud(self):
+
         try:
-            # Read only the selected text
             content = self.text_area.get(
                 "sel.first",
                 "sel.last"
             ).strip()
 
         except tk.TclError:
-            # If no text is selected, read the entire document
             content = self.get_content().strip()
 
         if not content:
@@ -834,12 +1051,13 @@ class TextEditorApp:
             return
 
         self.status.set("Speaking...")
-
         self.speech_engine.speak_text(content)
 
     def check_speech_status(self):
+
         try:
             while True:
+
                 message = self.status_queue.get_nowait()
 
                 if message.startswith("ERROR:"):
@@ -861,7 +1079,9 @@ class TextEditorApp:
     # ---------------- PASSWORD PROTECTION ----------------
 
     def set_password(self, password=None):
+
         if not self.file_manager.current_file:
+
             messagebox.showinfo(
                 "Password Protection",
                 "Save the document first."
@@ -871,6 +1091,7 @@ class TextEditorApp:
                 return
 
         if password is None:
+
             password = simpledialog.askstring(
                 "Set Password",
                 "Create a password:",
@@ -908,6 +1129,7 @@ class TextEditorApp:
         }
 
         try:
+
             with open(
                 self.file_manager.current_file + ".lock.json",
                 "w",
@@ -925,12 +1147,14 @@ class TextEditorApp:
             )
 
         except OSError as error:
+
             messagebox.showerror(
                 "Password",
                 str(error)
             )
 
     def verify_password(self, password):
+
         if not self.file_manager.current_file:
             return False
 
@@ -939,6 +1163,7 @@ class TextEditorApp:
         )
 
         try:
+
             with open(
                 lock_path,
                 "r",
@@ -970,6 +1195,7 @@ class TextEditorApp:
     # ---------------- DRAWING PAD ----------------
 
     def open_drawing_pad(self):
+
         window = tk.Toplevel(self.root)
         window.title("Drawing Pad")
         window.geometry("650x450")
@@ -1012,6 +1238,7 @@ class TextEditorApp:
         )
 
         def choose_color():
+
             chosen = colorchooser.askcolor(
                 color=self.pen_color,
                 title="Choose pen colour",
@@ -1019,6 +1246,7 @@ class TextEditorApp:
             )
 
             if chosen and chosen[1]:
+
                 self.pen_color = chosen[1]
 
                 red, green, blue = chosen[0]
@@ -1058,6 +1286,7 @@ class TextEditorApp:
         size_var = tk.IntVar(value=3)
 
         def update_size(*_):
+
             try:
                 self.pen_size = max(
                     1,
@@ -1100,6 +1329,7 @@ class TextEditorApp:
         )
 
     def start_draw(self, event):
+
         self.last_x = event.x
         self.last_y = event.y
 
@@ -1118,10 +1348,12 @@ class TextEditorApp:
         )
 
     def draw(self, event):
+
         if (
             self.last_x is not None and
             self.last_y is not None
         ):
+
             self.draw_canvas.create_line(
                 self.last_x,
                 self.last_y,
@@ -1142,12 +1374,14 @@ class TextEditorApp:
         self.last_y = None
 
     def clear_canvas(self):
+
         if self.draw_canvas is not None:
             self.draw_canvas.delete("all")
 
     # ---------------- EXIT ----------------
 
     def exit_editor(self):
+
         if self.confirm_unsaved():
             self.root.destroy()
 
@@ -1155,6 +1389,7 @@ class TextEditorApp:
 # ---------------- MAIN PROGRAM ----------------
 
 if __name__ == "__main__":
+
     root = tk.Tk()
 
     app = TextEditorApp(root)
